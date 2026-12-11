@@ -69,11 +69,26 @@ void osif_sleep_ms(uint32_t milliseconds)
     (void)milliseconds;
 }
 
-#define time                test_time
-#define stratum_tcp_connect test_connect
-#define stratum_tcp_close   test_close
-#define stratum_run         test_run
-#define main                unused_core_main
+#define time test_time
+/* The session connects through stratum_pool_connect: as the real one for an SV1 URL. */
+static int test_pool_connect(stratum_transport *transport, const char *url, const char *user,
+        int *xnsub, char *host, size_t host_cap, int *port, char *err, size_t err_cap)
+{
+    (void)user;
+    if (xnsub)
+        *xnsub = 0;
+    if (err && err_cap)
+        err[0] = '\0';
+    if (stratum_parse_url(url, host, host_cap, port) != 0)
+        return STRATUM_CONNECT_URL;
+    return test_connect(transport, host, *port);
+}
+#define stratum_pool_connect test_pool_connect
+#define stratum_is_sv2(t)    0
+#define stratum_tcp_connect  test_connect
+#define stratum_tcp_close    test_close
+#define stratum_run          test_run
+#define main                 unused_core_main
 #include "core_miner_tu.h"
 #undef main
 #undef stratum_run

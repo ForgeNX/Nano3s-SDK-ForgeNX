@@ -12,11 +12,14 @@
  */
 
 #include "stratum_net.h"
+#include "sv2.h"
+#include "sv2_noise.h"
 #include "osif.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <errno.h>
@@ -30,6 +33,21 @@
 #include <sys/time.h>
 #include <netinet/in.h>
 
+#define SV2_FRAME_IN_MAX (1u << 20) /* largest frame payload taken from a pool */
+
+/* Stratum V2 state of a transport; see stratum_sv2_start(). */
+typedef struct {
+    sv2_session *s;
+    sv2_cipher   tx, rx;  /* tx under tcp_io.tx_lock; rx on the reading thread only */
+    int          wake[2]; /* a send that queued SV1 lines wakes a waiting read */
+    uint8_t     *in;      /* encrypted bytes read, not yet a whole frame */
+    size_t       in_len, in_cap;
+    int          have_hdr; /* the next frame's header is decrypted */
+    uint16_t     ext;
+    uint8_t      type;
+    size_t       len;
+} sv2_link;
+
 typedef struct {
     int             fd;
     char            rx[STRATUM_LINE_MAX];
@@ -37,6 +55,7 @@ typedef struct {
     int             rx_skip;    /* 1 while discarding an over-long line */
     size_t          rx_skipped; /* bytes discarded of that line */
     pthread_mutex_t tx_lock;
+    sv2_link       *sv2; /* NULL: Stratum V1 */
 } tcp_io;
 
 static stratum_trace_fn g_trace; /* line trace hook, NULL if none */
@@ -177,8 +196,14 @@ int stratum_parse_url(const char *url, char *host, size_t host_cap, int *port)
     return 0;
 }
 
+static int sv2_send(tcp_io *io, const char *line);
+static int sv2_recv(tcp_io *io, char *buf, size_t cap);
+
 static int tcp_send(void *io_, const char *line)
 {
+    tcp_io *io0 = io_;
+    if (io0->sv2)
+        return sv2_send(io0, line);
     tcp_io      *io     = io_;
     struct iovec iov[2] = {
         { .iov_base = (void *)line, .iov_len = strlen(line) },
@@ -212,6 +237,8 @@ static int tcp_send(void *io_, const char *line)
 
 static int tcp_recv(void *io_, char *buf, size_t cap)
 {
+    if (((tcp_io *)io_)->sv2)
+        return sv2_recv(io_, buf, cap);
     tcp_io  *io       = io_;
     uint64_t deadline = mono_ms() + STRATUM_RECV_TIMEOUT_S * 1000u;
     for (;;) {
@@ -382,6 +409,16 @@ void stratum_tcp_close(stratum_transport *t)
     if (!t || !t->io)
         return;
     tcp_io *io = t->io;
+    if (io->sv2) {
+        sv2_free(io->sv2->s);
+        close(io->sv2->wake[0]);
+        close(io->sv2->wake[1]);
+        free(io->sv2->in);
+        memset(&io->sv2->tx, 0, sizeof io->sv2->tx);
+        memset(&io->sv2->rx, 0, sizeof io->sv2->rx);
+        free(io->sv2);
+        io->sv2 = NULL;
+    }
     if (io->fd >= 0)
         close(io->fd);
     pthread_mutex_destroy(&io->tx_lock);
@@ -396,4 +433,363 @@ void stratum_tcp_shutdown(stratum_transport *t)
     tcp_io *io = t->io;
     if (io->fd >= 0)
         shutdown(io->fd, SHUT_RDWR);
+}
+
+/* ── Stratum V2 ─────────────────────────────────────────────────────────── */
+
+typedef struct {
+    int      fd;
+    uint64_t deadline; /* mono ms */
+} raw_io;
+
+static int raw_write(void *io_, const void *buf, size_t len)
+{
+    raw_io     *io = io_;
+    const char *p  = buf;
+    while (len) {
+        ssize_t w = send(io->fd, p, len, MSG_NOSIGNAL);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            return -1;
+        p += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
+
+static int raw_read(void *io_, void *buf, size_t len)
+{
+    raw_io *io = io_;
+    char   *p  = buf;
+    while (len) {
+        uint64_t now = mono_ms();
+        if (now >= io->deadline)
+            return -1;
+        struct pollfd pfd = { .fd = io->fd, .events = POLLIN };
+        int           pr  = poll(&pfd, 1, (int)(io->deadline - now));
+        if (pr < 0 && errno == EINTR)
+            continue;
+        if (pr <= 0)
+            return -1;
+        ssize_t r = read(io->fd, p, len);
+        if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+            continue;
+        if (r <= 0)
+            return -1;
+        p += r;
+        len -= (size_t)r;
+    }
+    return 0;
+}
+
+/* One whole frame, blocking until io's deadline; payload malloc'd. */
+static int raw_read_frame(raw_io *io, sv2_cipher *rx, uint16_t *ext, uint8_t *type,
+        uint8_t **payload, size_t *len)
+{
+    uint8_t enc[SV2_ENC_HDR_LEN], hdr[SV2_FRAME_HDR_LEN];
+    if (raw_read(io, enc, sizeof enc) != 0 || sv2_open(rx, enc, sizeof enc, hdr) != 0)
+        return -1;
+    *ext        = (uint16_t)(hdr[0] | hdr[1] << 8);
+    *type       = hdr[2];
+    *len        = (size_t)hdr[3] | (size_t)hdr[4] << 8 | (size_t)hdr[5] << 16;
+    size_t wire = sv2_frame_wire_len(*len) - SV2_ENC_HDR_LEN;
+    if (*len > SV2_FRAME_IN_MAX)
+        return -1;
+    uint8_t *w = malloc(wire ? wire : 1), *pl = malloc(*len ? *len : 1);
+    if (!w || !pl || raw_read(io, w, wire) != 0) {
+        free(w);
+        free(pl);
+        return -1;
+    }
+    for (size_t in = 0, out = 0; in < wire;) {
+        size_t c = wire - in < SV2_CHUNK_MAX ? wire - in : SV2_CHUNK_MAX;
+        if (sv2_open(rx, w + in, c, pl + out) != 0) {
+            free(w);
+            free(pl);
+            return -1;
+        }
+        in += c;
+        out += c - SV2_MAC_LEN;
+    }
+    free(w);
+    *payload = pl;
+    return 0;
+}
+
+int stratum_is_sv2(const stratum_transport *t)
+{
+    return t && t->io && ((const tcp_io *)t->io)->sv2 != NULL;
+}
+
+int stratum_sv2_start(stratum_transport *t, const char *host, int port, const char *user,
+        const uint8_t *authority, float hashrate, char *err, size_t err_cap)
+{
+    if (!t || !t->io)
+        return -1;
+    tcp_io   *io   = t->io;
+    raw_io    raw  = { .fd = io->fd, .deadline = mono_ms() + STRATUM_SV2_HS_TIMEOUT * 1000u };
+    sv2_link *link = calloc(1, sizeof *link);
+    if (!link) {
+        snprintf(err, err_cap, "out of memory");
+        return -1;
+    }
+    link->wake[0] = link->wake[1] = -1;
+
+    if (sv2_handshake(raw_write, raw_read, &raw, authority, (uint32_t)time(NULL), &link->tx,
+                &link->rx, err, err_cap) != 0)
+        goto fail;
+
+    uint8_t setup[9 + 5 * 256 + 2];
+    char    fw[64];
+    snprintf(fw, sizeof fw, "%s", "nano3s-forgenx");
+    size_t   n    = sv2_setup_connection(setup, sizeof setup, host, (uint16_t)port, "Canaan",
+                 "Avalon Nano3s", fw, "");
+    uint8_t *wire = n ? malloc(sv2_frame_wire_len(n)) : NULL;
+    if (!wire ||
+            sv2_frame_seal(&link->tx, SV2_EXT_MINING, SV2_MSG_SETUP_CONNECTION, setup, n, wire) !=
+                    0 ||
+            raw_write(&raw, wire, sv2_frame_wire_len(n)) != 0) {
+        free(wire);
+        snprintf(err, err_cap, "could not send SetupConnection");
+        goto fail;
+    }
+    free(wire);
+
+    uint16_t ext;
+    uint8_t  type, *pl = NULL;
+    size_t   len;
+    if (raw_read_frame(&raw, &link->rx, &ext, &type, &pl, &len) != 0) {
+        snprintf(err, err_cap, "pool did not answer SetupConnection");
+        goto fail;
+    }
+    int ok = sv2_setup_reply(type, pl, len, err, err_cap);
+    free(pl);
+    if (ok != 0)
+        goto fail;
+
+    if (pipe(link->wake) != 0) {
+        snprintf(err, err_cap, "no pipe: %s", strerror(errno));
+        goto fail;
+    }
+    for (int i = 0; i < 2; i++) {
+        fcntl(link->wake[i], F_SETFL, fcntl(link->wake[i], F_GETFL, 0) | O_NONBLOCK);
+        fcntl(link->wake[i], F_SETFD, FD_CLOEXEC);
+    }
+    link->s = sv2_new(user, hashrate);
+    if (!link->s) {
+        snprintf(err, err_cap, "out of memory");
+        goto fail;
+    }
+    pthread_mutex_lock(&io->tx_lock);
+    io->sv2 = link;
+    pthread_mutex_unlock(&io->tx_lock);
+    return 0;
+
+fail:
+    if (link->wake[0] >= 0) {
+        close(link->wake[0]);
+        close(link->wake[1]);
+    }
+    memset(link, 0, sizeof *link);
+    free(link);
+    return -1;
+}
+
+/* sv2_frame_out: encrypts and sends one frame; the caller holds tx_lock. */
+static int sv2_out(void *ctx, uint16_t ext, uint8_t type, const uint8_t *p, size_t n)
+{
+    tcp_io  *io   = ctx;
+    size_t   wl   = sv2_frame_wire_len(n);
+    uint8_t *wire = malloc(wl);
+    if (!wire || sv2_frame_seal(&io->sv2->tx, ext, type, p, n, wire) != 0) {
+        free(wire);
+        return -1;
+    }
+    raw_io raw = { .fd = io->fd };
+    int    rc  = raw_write(&raw, wire, wl);
+    free(wire);
+    return rc;
+}
+
+static int sv2_send(tcp_io *io, const char *line)
+{
+    pthread_mutex_lock(&io->tx_lock);
+    int rc = sv2_on_sv1_line(io->sv2->s, line, sv2_out, io);
+    pthread_mutex_unlock(&io->tx_lock);
+    char    one    = 1;
+    ssize_t ignore = write(io->sv2->wake[1], &one, 1); /* a reply may be queued */
+    (void)ignore;
+    return rc;
+}
+
+/* Takes one whole frame from the bytes read: 1 done, 0 needs more, -1 error. */
+static int sv2_take_frame(tcp_io *io)
+{
+    sv2_link *l = io->sv2;
+    if (!l->have_hdr) {
+        uint8_t hdr[SV2_FRAME_HDR_LEN];
+        if (l->in_len < SV2_ENC_HDR_LEN)
+            return 0;
+        if (sv2_open(&l->rx, l->in, SV2_ENC_HDR_LEN, hdr) != 0) {
+            osif_log(OSIF_LOG_ERR, "SV2: a frame from the pool failed to decrypt");
+            return -1;
+        }
+        memmove(l->in, l->in + SV2_ENC_HDR_LEN, l->in_len - SV2_ENC_HDR_LEN);
+        l->in_len -= SV2_ENC_HDR_LEN;
+        l->ext      = (uint16_t)(hdr[0] | hdr[1] << 8);
+        l->type     = hdr[2];
+        l->len      = (size_t)hdr[3] | (size_t)hdr[4] << 8 | (size_t)hdr[5] << 16;
+        l->have_hdr = 1;
+        if (l->len > SV2_FRAME_IN_MAX) {
+            osif_log(OSIF_LOG_ERR, "SV2: pool sent a %zu-byte frame (at most %u)", l->len,
+                    SV2_FRAME_IN_MAX);
+            return -1;
+        }
+    }
+    size_t wire = sv2_frame_wire_len(l->len) - SV2_ENC_HDR_LEN;
+    if (l->in_len < wire)
+        return 0;
+    uint8_t *pl = malloc(l->len ? l->len : 1);
+    if (!pl)
+        return -1;
+    for (size_t in = 0, out = 0; in < wire;) {
+        size_t c = wire - in < SV2_CHUNK_MAX ? wire - in : SV2_CHUNK_MAX;
+        if (sv2_open(&l->rx, l->in + in, c, pl + out) != 0) {
+            free(pl);
+            osif_log(OSIF_LOG_ERR, "SV2: a frame from the pool failed to decrypt");
+            return -1;
+        }
+        in += c;
+        out += c - SV2_MAC_LEN;
+    }
+    memmove(l->in, l->in + wire, l->in_len - wire);
+    l->in_len -= wire;
+    l->have_hdr = 0;
+
+    char why[160] = "";
+    int  rc       = sv2_on_frame(l->s, l->ext, l->type, pl, l->len, why, sizeof why);
+    free(pl);
+    if (rc != 0) {
+        osif_log(OSIF_LOG_WARN, "SV2: %s", why[0] ? why : "session ended by the pool");
+        return -1;
+    }
+    return 1;
+}
+
+static int sv2_recv(tcp_io *io, char *buf, size_t cap)
+{
+    sv2_link *l        = io->sv2;
+    uint64_t  deadline = mono_ms() + STRATUM_RECV_TIMEOUT_S * 1000u;
+    for (;;) {
+        int n = sv2_pop_line(l->s, buf, cap);
+        if (n > 0)
+            return n;
+        if (n < 0) {
+            osif_log(OSIF_LOG_ERR, "SV2: a message for the miner was over %zu bytes; dropped", cap);
+            continue;
+        }
+        int f = sv2_take_frame(io);
+        if (f < 0)
+            return -1;
+        if (f > 0)
+            continue;
+
+        uint64_t now = mono_ms();
+        if (now >= deadline)
+            return -2;
+        struct pollfd pfd[2] = {
+            { .fd = io->fd, .events = POLLIN },
+            { .fd = l->wake[0], .events = POLLIN },
+        };
+        int pr = poll(pfd, 2, (int)(deadline - now));
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (pr == 0)
+            return -2;
+        if (pfd[1].revents & POLLIN) {
+            char drain[64];
+            while (read(l->wake[0], drain, sizeof drain) > 0)
+                ;
+        }
+        if (!(pfd[0].revents & (POLLIN | POLLHUP | POLLERR)))
+            continue;
+        if (l->in_cap - l->in_len < 65536) {
+            size_t   cap2 = l->in_cap ? l->in_cap * 2 : 131072;
+            uint8_t *in   = cap2 <= 2 * SV2_FRAME_IN_MAX + 131072 ? realloc(l->in, cap2) : NULL;
+            if (!in) {
+                osif_log(OSIF_LOG_ERR, "SV2: receive buffer full");
+                return -1;
+            }
+            l->in     = in;
+            l->in_cap = cap2;
+        }
+        ssize_t r = read(io->fd, l->in + l->in_len, l->in_cap - l->in_len);
+        if (r == 0)
+            return 0;
+        if (r < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            return -1;
+        }
+        l->in_len += (size_t)r;
+    }
+}
+
+int stratum_pool_connect(stratum_transport *t, const char *url, const char *user, int *xnsub,
+        char *host, size_t host_cap, int *port, char *err, size_t err_cap)
+{
+    char u[512];
+    if (err && err_cap)
+        err[0] = '\0';
+    if (!url || strlen(url) >= sizeof u) {
+        snprintf(err, err_cap, "URL missing or too long");
+        return STRATUM_CONNECT_URL;
+    }
+    snprintf(u, sizeof u, "%s", url);
+
+    int   sv2 = !strncasecmp(u, STRATUM_SV2_SCHEME, strlen(STRATUM_SV2_SCHEME));
+    char *h   = strchr(u, '#');
+    if (xnsub)
+        *xnsub = 0;
+    if (h) {
+        if (xnsub && !sv2)
+            *xnsub = !strcmp(h, "#xnsub");
+        *h = '\0';
+    }
+
+    uint8_t  key[SV2_AUTHORITY_LEN];
+    uint8_t *authority = NULL;
+    if (sv2) {
+        char *slash = strchr(u + strlen(STRATUM_SV2_SCHEME), '/');
+        if (slash) {
+            *slash = '\0';
+            if (slash[1]) {
+                if (sv2_authority_decode(slash + 1, key) != 0) {
+                    snprintf(err, err_cap,
+                            "the authority key after the port isn't a valid "
+                            "SV2 key (Base58Check, as the pool shows it)");
+                    return STRATUM_CONNECT_URL;
+                }
+                authority = key;
+            }
+        }
+    }
+
+    if (stratum_parse_url(u, host, host_cap, port) != 0) {
+        snprintf(err, err_cap, "expected host:port");
+        return STRATUM_CONNECT_URL;
+    }
+    int rc = stratum_tcp_connect(t, host, *port);
+    if (rc != STRATUM_CONNECT_OK || !sv2)
+        return rc;
+    if (stratum_sv2_start(t, host, *port, user, authority, STRATUM_SV2_HASHRATE, err, err_cap) !=
+            0) {
+        stratum_tcp_close(t);
+        return STRATUM_CONNECT_SV2;
+    }
+    return STRATUM_CONNECT_OK;
 }

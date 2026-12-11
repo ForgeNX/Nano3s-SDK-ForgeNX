@@ -128,6 +128,23 @@ int stratum_tcp_connect(stratum_transport *t, const char *host, int port)
         disable_active();
     return g_connect_rc;
 }
+/* As the real one for an SV1 URL: parse, then connect. */
+int stratum_pool_connect(stratum_transport *t, const char *url, const char *user, int *xnsub,
+        char *host, size_t host_cap, int *port, char *err, size_t err_cap)
+{
+    (void)user;
+    if (xnsub)
+        *xnsub = 0;
+    if (err && err_cap)
+        err[0] = '\0';
+    stratum_parse_url(url, host, host_cap, port);
+    return stratum_tcp_connect(t, host, *port);
+}
+int stratum_is_sv2(const stratum_transport *t)
+{
+    (void)t;
+    return 0;
+}
 void stratum_tcp_close(stratum_transport *t)
 {
     (void)t;

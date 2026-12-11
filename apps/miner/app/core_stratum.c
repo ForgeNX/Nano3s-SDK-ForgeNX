@@ -558,29 +558,25 @@ void pool_session_once(pool_set *ps, mc_pipeline *pipe)
     }
     const pool_t *p = &ps->pools[idx];
 
-    char purl[POOL_URL_MAX];
-    snprintf(purl, sizeof purl, "%s", p->url);
-    int   xnsub = 0;
-    char *h     = strchr(purl, '#');
-    if (h) {
-        xnsub = !strcmp(h, "#xnsub");
-        *h    = '\0';
-    }
-
     char host[POOL_URL_MAX];
-    int  port = 0;
-    if (stratum_parse_url(purl, host, sizeof host, &port) != 0) {
-        osif_log(OSIF_LOG_ERR, "pool %d has an invalid URL (%s); skipping it", idx, p->url);
+    char cerr[192];
+    int  port  = 0;
+    int  xnsub = 0;
+
+    stratum_transport t;
+    int rc = stratum_pool_connect(&t, p->url, p->user, &xnsub, host, sizeof host, &port, cerr,
+            sizeof cerr);
+    if (rc == STRATUM_CONNECT_URL) {
+        osif_log(OSIF_LOG_ERR, "pool %d has an invalid URL (%s: %s); skipping it", idx, p->url,
+                cerr);
         pool_note_session_end(ps, idx, 0, 0);
         return;
     }
-
-    stratum_transport t;
-    int               rc = stratum_tcp_connect(&t, host, port);
     if (rc != STRATUM_CONNECT_OK) {
         /* clang-format off */
         const char *why = rc == STRATUM_CONNECT_RESOLVE ? "name resolution" :
                 rc == STRATUM_CONNECT_TIMEOUT ? "connect timed out" :
+                rc == STRATUM_CONNECT_SV2 ? cerr :
                 strerror(errno);
         /* clang-format on */
         osif_log(OSIF_LOG_WARN, "cannot connect to pool %d (%s:%d): %s; retrying", idx, host, port,
@@ -588,7 +584,8 @@ void pool_session_once(pool_set *ps, mc_pipeline *pipe)
         pool_note_session_end(ps, idx, 0, 0);
         return;
     }
-    osif_log(OSIF_LOG_INFO, "connected to pool %d (%s:%d)", idx, host, port);
+    osif_log(OSIF_LOG_INFO, "connected to pool %d (%s:%d%s)", idx, host, port,
+            stratum_is_sv2(&t) ? ", Stratum V2" : "");
     publish_active_pool(idx);
 
     pthread_mutex_lock(&g_stats_lock);

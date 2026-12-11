@@ -167,15 +167,14 @@ static int probe_event(void *ctx, sv1_client *c, const sv1_event *ev)
 
 static int pool_probe(const struct core_pool_pub *p)
 {
-    char              url[POOL_URL_MAX], host[POOL_URL_MAX];
+    char              host[POOL_URL_MAX], why[192];
     int               port, up = 0;
     stratum_transport t;
     sv1_client        sv1;
 
-    snprintf(url, sizeof url, "%s", p->url);
-    url[strcspn(url, "#")] = '\0';
-    if (stratum_parse_url(url, host, sizeof host, &port) != 0 ||
-            stratum_tcp_connect(&t, host, port) != STRATUM_CONNECT_OK)
+    /* SV1 or SV2 by the URL; #xnsub doesn't matter to a probe */
+    if (stratum_pool_connect(&t, p->url, p->user, NULL, host, sizeof host, &port, why,
+                sizeof why) != STRATUM_CONNECT_OK)
         return 0;
     sv1_init(&sv1);
     g_trace_quiet = 1;

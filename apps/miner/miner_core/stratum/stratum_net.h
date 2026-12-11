@@ -66,7 +66,14 @@ enum {
     STRATUM_CONNECT_ERR     = -1, /* socket or connect error */
     STRATUM_CONNECT_RESOLVE = -2, /* host name not resolved */
     STRATUM_CONNECT_TIMEOUT = -3,
+    STRATUM_CONNECT_SV2     = -4, /* Stratum V2 handshake or setup failed */
+    STRATUM_CONNECT_URL     = -5, /* pool URL not understood */
 };
+
+/* Stratum V2 pool URL: stratum2+tcp://host:port/<authority key, Base58Check>. */
+#define STRATUM_SV2_SCHEME     "stratum2+tcp://"
+#define STRATUM_SV2_HASHRATE   6.0e12f /* nominal H/s the channel asks for */
+#define STRATUM_SV2_HS_TIMEOUT 10      /* handshake and setup, seconds */
 
 /* Line trace hook; tx is 1 for a sent line, 0 for a received one. */
 typedef void (*stratum_trace_fn)(int tx, const char *line);
@@ -83,6 +90,23 @@ int         stratum_run(sv1_client *c, stratum_transport *t, const char *user, c
 int         stratum_parse_url(const char *url, char *host, size_t host_cap, int *port);
 int         stratum_tcp_connect(stratum_transport *t, const char *host, int port);
 void        stratum_tcp_close(stratum_transport *t);
-void        stratum_tcp_shutdown(stratum_transport *t);
+/*
+ * Turns a connected transport into a Stratum V2 one: runs the Noise handshake
+ * (authority NULL: certificate not checked) and SetupConnection, then the
+ * transport speaks SV2 to the pool and SV1 lines to the caller. 0, or -1 with
+ * why in err.
+ */
+int stratum_sv2_start(stratum_transport *t, const char *host, int port, const char *user,
+        const uint8_t *authority, float hashrate, char *err, size_t err_cap);
+/* 1 if the transport speaks Stratum V2 to the pool. */
+int stratum_is_sv2(const stratum_transport *t);
+/*
+ * Connects to a pool URL: stratum+tcp://host:port[#xnsub] or
+ * stratum2+tcp://host:port[/authority]. Fills host/port for logging and
+ * *xnsub; returns STRATUM_CONNECT_*, with why in err for _SV2 and _URL.
+ */
+int  stratum_pool_connect(stratum_transport *t, const char *url, const char *user, int *xnsub,
+         char *host, size_t host_cap, int *port, char *err, size_t err_cap);
+void stratum_tcp_shutdown(stratum_transport *t);
 
 #endif /* STRATUM_NET_H */

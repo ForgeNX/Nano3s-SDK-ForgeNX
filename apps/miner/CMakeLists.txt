@@ -143,15 +143,32 @@ if(DEBUG_UART)
     target_compile_definitions(mc_hal PRIVATE DEBUG_UART=1)
 endif()
 
+# Bitcoin Core's secp256k1 (MIT), for Stratum V2: EllSwift ECDH and BIP-340
+# signatures. Only the modules SV2 needs; no assembly.
+add_library(fnx_secp256k1 STATIC
+    third_party/secp256k1/src/secp256k1.c
+    third_party/secp256k1/src/precomputed_ecmult.c
+    third_party/secp256k1/src/precomputed_ecmult_gen.c)
+target_include_directories(fnx_secp256k1
+    PUBLIC ${M}/third_party/secp256k1/include
+    PRIVATE ${M}/third_party/secp256k1/src)
+target_compile_definitions(fnx_secp256k1 PRIVATE
+    ENABLE_MODULE_EXTRAKEYS=1 ENABLE_MODULE_SCHNORRSIG=1 ENABLE_MODULE_ELLSWIFT=1
+    ECMULT_WINDOW_SIZE=15 COMB_BLOCKS=43 COMB_TEETH=6)
+target_compile_options(fnx_secp256k1 PRIVATE -w)
+
 add_library(mc_core STATIC
     miner_core/work.c miner_core/share.c miner_core/pipeline.c
     miner_core/driver_avalon.c miner_core/avalon_gen.c miner_core/nonce_ring.c
     miner_core/stratum/sv1.c
+    miner_core/stratum/sv2.c
+    miner_core/stratum/sv2_noise.c
     miner_core/stratum/stratum_net.c)
 target_include_directories(mc_core PUBLIC
     ${M}/miner_core ${M}/miner_core/stratum ${M}/common/json ${M}/common/sha
     ${M}/common/proto ${M}/hal)
-target_link_libraries(mc_core PUBLIC mc_cfg mc_common mc_hal pthread)
+target_link_libraries(mc_core PUBLIC mc_cfg mc_common mc_hal pthread fnx_secp256k1
+    OpenSSL::Crypto)
 
 add_library(mc_mgmt STATIC
     miner_mgmt/framework.c miner_mgmt/ctrl/thermal.c

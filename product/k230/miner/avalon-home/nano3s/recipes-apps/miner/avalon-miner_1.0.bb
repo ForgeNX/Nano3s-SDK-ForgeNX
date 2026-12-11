@@ -19,6 +19,7 @@ LIC_FILES_CHKSUM = " \
     file://${CANAAN_SDK_ROOT}/NOTICE;beginline=127;endline=136;md5=5e42c580f23072b38d68a89a7ce267db \
     file://${CANAAN_SDK_ROOT}/third-party-license/OFL-1.1.txt;md5=f86799f77eaad418e28f2700062fc515 \
     file://${CANAAN_SDK_ROOT}/LICENSE;beginline=1;endline=18;md5=255f95baaf5ed8b6a4a1b241f082b682 \
+    file://${CANAAN_SDK_ROOT}/apps/miner/third_party/secp256k1/COPYING;md5=67330c75f8bf6a92f6f8a36ae669ba74 \
 "
 
 inherit externalsrc pkgconfig

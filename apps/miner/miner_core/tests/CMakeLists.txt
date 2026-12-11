@@ -34,6 +34,21 @@ set(JSON_DIR ${CORE_DIR}/../common/json)
 enable_testing()
 find_package(OpenSSL REQUIRED)
 link_libraries(OpenSSL::Crypto)
+
+# Stratum V2 (sv2.c, sv2_noise.c) and the secp256k1 it uses, for every test
+# that builds stratum_net.c. jread.c comes from each test's own sources.
+set(SECP_DIR ${CORE_DIR}/../third_party/secp256k1)
+add_library(fnx_secp_test STATIC ${SECP_DIR}/src/secp256k1.c
+    ${SECP_DIR}/src/precomputed_ecmult.c ${SECP_DIR}/src/precomputed_ecmult_gen.c)
+target_include_directories(fnx_secp_test PUBLIC ${SECP_DIR}/include PRIVATE ${SECP_DIR}/src)
+target_compile_definitions(fnx_secp_test PRIVATE ENABLE_MODULE_EXTRAKEYS=1
+    ENABLE_MODULE_SCHNORRSIG=1 ENABLE_MODULE_ELLSWIFT=1 ECMULT_WINDOW_SIZE=15 COMB_BLOCKS=43
+    COMB_TEETH=6)
+target_compile_options(fnx_secp_test PRIVATE -w)
+add_library(fnx_sv2_test STATIC ${CORE_DIR}/stratum/sv2.c ${CORE_DIR}/stratum/sv2_noise.c)
+target_include_directories(fnx_sv2_test PRIVATE ${JSON_DIR} ${CORE_DIR}/stratum)
+target_link_libraries(fnx_sv2_test PUBLIC fnx_secp_test OpenSSL::Crypto pthread)
+link_libraries(fnx_sv2_test)
 include(${CORE_DIR}/../cmake/AupPubkey.cmake)
 
 set(PROD_DIR ${CORE_DIR}/../../../product/k230/miner)
@@ -105,6 +120,10 @@ target_compile_definitions(test_sv1 PRIVATE STRATUM_FIXTURES_DIR="${FIXTURES_DIR
 target_compile_options(test_sv1 PRIVATE -fno-builtin-malloc -fno-builtin-free -fno-builtin-strdup)
 target_link_libraries(test_sv1 PRIVATE pthread)
 add_test(NAME sv1 COMMAND test_sv1)
+
+add_executable(test_sv2 test_sv2.c ${JSON_DIR}/jread.c)
+target_include_directories(test_sv2 PRIVATE ${STRATUM_DIR} ${JSON_DIR})
+add_test(NAME sv2 COMMAND test_sv2)
 
 add_executable(test_pool_mgr test_pool_mgr.c ${POOL_DIR}/pool.c)
 target_include_directories(test_pool_mgr PRIVATE ${STRATUM_DIR})

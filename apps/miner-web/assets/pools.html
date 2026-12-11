@@ -341,7 +341,7 @@
                         <div class="pool-panel-icon">Pool #1</div>
                         <div class="pool-panel-input">
                             <input class="input-item input-url" name="pool1" type="text"
-                                placeholder="stratum+tcp://xxxxxxx:3333">
+                                placeholder="stratum+tcp://host:3333 or stratum2+tcp://host:4333/key">
                             <input class="input-item input-worker" name="worker1" type="text" placeholder="worker">
                             <input class="input-item input-password" name="passwd1" type="password"
                                 autocomplete="new-password" placeholder="password">
@@ -351,7 +351,7 @@
                         <div class="pool-panel-icon">Pool #2</div>
                         <div class="pool-panel-input">
                             <input class="input-item input-url" name="pool2" type="text"
-                                placeholder="stratum+tcp://xxxxxxx:3333">
+                                placeholder="stratum+tcp://host:3333 or stratum2+tcp://host:4333/key">
                             <input class="input-item input-worker" name="worker2" type="text" placeholder="worker">
                             <input class="input-item input-password" name="passwd2" type="password"
                                 autocomplete="new-password" placeholder="password">
@@ -361,7 +361,7 @@
                         <div class="pool-panel-icon">Pool #3</div>
                         <div class="pool-panel-input">
                             <input class="input-item input-url" name="pool3" type="text"
-                                placeholder="stratum+tcp://xxxxxxx:3333">
+                                placeholder="stratum+tcp://host:3333 or stratum2+tcp://host:4333/key">
                             <input class="input-item input-worker" name="worker3" type="text" placeholder="worker">
                             <input class="input-item input-password" name="passwd3" type="password"
                                 autocomplete="new-password" placeholder="password">
@@ -597,8 +597,9 @@
             alert("stratum+tls:// and stratum+ssl:// are not supported; use stratum+tcp://");
             return;
         }
-        if (!pools.every(({ pool }) => pool.startsWith("stratum+tcp://"))) {
-            alert("Pool address must start with stratum+tcp://");
+        // Stratum V2: stratum2+tcp://host:port/<pool authority key>
+        if (!pools.every(({ pool }) => pool.startsWith("stratum+tcp://") || pool.startsWith("stratum2+tcp://"))) {
+            alert("Pool address must start with stratum+tcp:// (Stratum V1) or stratum2+tcp:// (Stratum V2)");
             return;
         }
 
