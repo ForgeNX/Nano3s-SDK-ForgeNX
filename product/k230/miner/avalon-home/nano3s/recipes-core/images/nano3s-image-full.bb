@@ -46,6 +46,33 @@ IMAGE_FEATURES:append = " ssh-server-openssh "
 # /tmp must be tmpfs: the OTA success latch /tmp/up_scceed_file clears only on reboot.
 ROOTFS_POSTPROCESS_COMMAND += "k230_nano3s_add_tmpfs_tmp; "
 
+# ForgeNX: the root password is the published debug one (root/root, local.conf),
+# so SSH takes keys only; the serial console, inside the case, still takes the
+# password. sshd uses the first value it reads for a keyword, so these go first
+# and any other lines for them are removed (debug-tweaks adds some).
+ROOTFS_POSTPROCESS_COMMAND += "forgenx_sshd_keys_only; "
+
+forgenx_sshd_keys_only() {
+    for f in ${IMAGE_ROOTFS}${sysconfdir}/ssh/sshd_config ${IMAGE_ROOTFS}${sysconfdir}/ssh/sshd_config_readonly; do
+        [ -f "$f" ] || continue
+        sed -i -e '/^[#[:space:]]*PermitRootLogin[[:space:]]/d' \
+            -e '/^[#[:space:]]*PasswordAuthentication[[:space:]]/d' \
+            -e '/^[#[:space:]]*KbdInteractiveAuthentication[[:space:]]/d' \
+            -e '/^[#[:space:]]*ChallengeResponseAuthentication[[:space:]]/d' \
+            -e '/^[#[:space:]]*PermitEmptyPasswords[[:space:]]/d' "$f"
+        {
+            echo "# ForgeNX: SSH by key only; the root password is the published debug one."
+            echo "PermitRootLogin prohibit-password"
+            echo "PasswordAuthentication no"
+            echo "KbdInteractiveAuthentication no"
+            echo "PermitEmptyPasswords no"
+            echo
+            cat "$f"
+        } > "$f.forgenx"
+        mv "$f.forgenx" "$f"
+    done
+}
+
 k230_nano3s_add_tmpfs_tmp() {
     cat >> ${IMAGE_ROOTFS}/etc/fstab <<EOF
 tmpfs                /tmp                 tmpfs      mode=1777             0  0
