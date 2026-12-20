@@ -1,5 +1,29 @@
 # Canaan SDK (canaan_sdk_for_linux)
 
+## About this branch (`ForgeNX`)
+
+ForgeNX's build of the firmware for the Avalon Nano 3S. It is built on Scott Walter's `nan1` branch
+(MMFP Solutions, described below), which is built on Canaan's open SDK. It is not made, tested or
+supported by Canaan, and ForgeNX is not affiliated with Canaan. Use it at your own risk, and please
+do not report problems with it to Canaan.
+
+What `ForgeNX` adds on top of `nan1`:
+
+| Change | Detail |
+|---|---|
+| Stratum V2 | Pool URLs of the form `stratum2+tcp://host:port/<authority key>` connect over Stratum V2, encrypted, after checking the pool's key. For the ForgeNX Mesh, use the Stratum V2 address from the engine's Mesh settings. `stratum+tcp://` pools work as before. Code: `apps/miner/miner_core/stratum/sv2.c`, `sv2_noise.c`, with libsecp256k1 v0.7.1 (MIT) in `apps/miner/third_party/secp256k1`. |
+| USB Ethernet | ASIX AX88179/178A (such as the TP-Link UE306) and AX88772 adapters, and CDC Ethernet and NCM adapters, in the USB port. |
+| ForgeNX logo | On the wallpaper screen, the boot screen, the clock face and the web pages. Canaan's TRADEMARKS.md does not allow its logos to be used without permission, so they are replaced. |
+| SSH by key only | The image's root password is public, so SSH accepts keys only. The serial console still accepts the password. |
+
+Downloads: [Releases](https://github.com/ForgeNX/Nano3s-SDK-ForgeNX/releases), with
+`forgenx-nano3s-<version>.aup` (the in-place update), `forgenx-nano3s-<version>.kdimg.gz` (the
+flash image) and `SHA256SUMS`. Install instructions: <https://forgenx.io/nano3s/>.
+
+To build it, run `git checkout ForgeNX` before `./build.sh setup`. Everything in the `nan1` notes
+below (the first install is a flash that erases calibration, later versions install in place, the
+published signing key) applies to this branch too.
+
 ## About this branch (`nan1`)
 
 This is an unofficial, modified build of Canaan's SDK firmware for the Avalon Nano3s. It is not made,
