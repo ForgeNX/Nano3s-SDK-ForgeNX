@@ -41,7 +41,7 @@ size_t mc_api_version_text(const mc_api_stats *s, char *buf, size_t cap)
     return (size_t)snprintf(buf, cap,
             "STATUS=S,When=%lu,Code=22,Msg=AvalonMiner versions,Description=AvalonMiner %s|"
             "VERSION,AvalonMiner=%s,API=%s,PROD=%s,MODEL=%s,HWTYPE=%s,SWTYPE=%s,"
-            "FWVERSION=%s,DNA=%s,MAC=%s,UPAPI=2|",
+            "FWVERSION=%s,DNA=%s,MAC=%s,UPAPI=2,SV2=1|",
             (unsigned long)s->when, AM_VER, AM_VER, API_VER, safe_prod, safe_model, s->hwtype,
             s->swtype, s->version, s->dna, s->mac);
 }

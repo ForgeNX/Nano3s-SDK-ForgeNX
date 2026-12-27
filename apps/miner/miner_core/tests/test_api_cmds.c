@@ -93,9 +93,10 @@ static const struct {
             0xad3bd11637b756cfull },
 };
 
-/* Keys of the version reply, in reply order */
+/* Keys of the version reply, in reply order. SV2 (ForgeNX): this firmware
+ * takes Stratum V2 pools, so ForgeNX can offer its SV2 mesh. */
 static const char *const VERSION_KEYS[] = { "AvalonMiner", "API", "PROD", "MODEL", "HWTYPE",
-    "SWTYPE", "FWVERSION", "DNA", "MAC", "UPAPI" };
+    "SWTYPE", "FWVERSION", "DNA", "MAC", "UPAPI", "SV2" };
 
 /* Text for each json_str_value() result */
 static const char *const JSTR_WHY[JSTR_N] = {
